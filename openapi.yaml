@@ -1,0 +1,598 @@
+openapi: 3.0.3
+info:
+  title: SmartPass API
+  version: 1.0.0
+  license:
+    name: Educational Use
+  description: |
+    REST API SmartPass E-Ticketing QR. Kontrak ini adalah sumber kebenaran
+    untuk backend Go (Gin) dan aplikasi Flutter. Path, nama field, status code,
+    dan format tanggal harus dipertahankan agar kompatibel dengan modul
+    praktikum SmartPass Mobile.
+servers:
+  - url: http://localhost:8000
+    description: Host / Postman
+  - url: http://10.0.2.2:8000
+    description: Android Emulator
+tags:
+  - name: Auth
+    description: Login, logout, dan siklus hidup bearer token.
+  - name: Events
+    description: Katalog event yang dapat dibeli customer.
+  - name: Orders
+    description: Pembuatan pesanan dan pembayaran via bukti transfer.
+  - name: Tickets
+    description: Wallet tiket customer dan validasi QR oleh officer.
+
+paths:
+  /api/v1/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Masuk dan terbitkan token baru
+      security: []
+      description: Setiap login menerbitkan baris baru di api_tokens (multi-sesi). Token berlaku selama TOKEN_TTL_HOURS (default 7 hari).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: customer@smartpass.id
+              password: password123
+      responses:
+        '200':
+          description: Login berhasil
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                token: 7c3d66138432874a35fc41a0c72a91dae3d014dfe1264fb94b2b0fb3320a0746
+                user:
+                  id: 1
+                  name: Customer Demo
+                  email: customer@smartpass.id
+                  role: customer
+        '401':
+          description: Kredensial salah
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Email atau password salah
+        '422':
+          description: Field wajib tidak diisi
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Email dan password wajib diisi
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Cabut token yang sedang dipakai
+      description: Hanya baris token pada request ini yang dihapus; sesi perangkat lain tetap valid.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Logout berhasil
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+              example:
+                message: Berhasil logout
+        '401':
+          description: Token tidak dikirim atau sudah dicabut
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Token tidak valid
+
+  /api/v1/events:
+    get:
+      tags: [Events]
+      operationId: listEvents
+      summary: Daftar event (opsional filter pencarian)
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: search
+          schema:
+            type: string
+          required: false
+          description: Dicocokkan ke title atau location.
+      responses:
+        '200':
+          description: Daftar event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventListResponse'
+              example:
+                data:
+                  - id: 1
+                    title: Konser Musik Nusantara
+                    event_date: '2026-12-20 19:00:00'
+                    location: Gedung Serba Guna Banjarmasin
+                    price: 150000
+                    quota: 100
+                    quota_remaining: 98
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/orders:
+    post:
+      tags: [Orders]
+      operationId: createOrder
+      summary: Buat pesanan tiket
+      description: |
+        Membuat order `pending` sekaligus menahan kuota event secara atomik
+        (`quota_remaining -= quantity`). Jika kuota tidak mencukupi, tidak ada
+        order yang dibuat (422). Kuota ditahan selama `ORDER_HOLD_MINUTES`
+        (default 15 menit); order yang tidak dibayar sampai batas waktu menjadi
+        `expired` dan kuotanya dikembalikan otomatis.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+            example:
+              event_id: 1
+              quantity: 2
+      responses:
+        '201':
+          description: Pesanan dibuat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateOrderResponse'
+              example:
+                data:
+                  order_id: 7
+                  quantity: 2
+                  total_amount: 300000
+                  status: pending
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Event tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Event tidak ditemukan
+        '422':
+          description: Jumlah tiket tidak valid atau kuota tidak mencukupi
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Kuota tiket tidak mencukupi
+
+  /api/v1/orders/{id}/pay:
+    post:
+      tags: [Orders]
+      operationId: payOrder
+      summary: Unggah bukti bayar dan terbitkan tiket
+      description: |
+        Field multipart wajib bernama `payment_proof`. Server menyimpan gambar,
+        mengubah order menjadi paid, lalu membuat tiket UUID v4 sebanyak
+        quantity. Kuota sudah ditahan sejak order dibuat, jadi pembayaran tidak
+        mengubah quota_remaining. Order yang melewati `expires_at` ditolak 422,
+        ditandai `expired`, dan kuotanya dikembalikan.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [payment_proof]
+              properties:
+                payment_proof:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Pembayaran berhasil
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayOrderResponse'
+              example:
+                data:
+                  order_id: 7
+                  status: paid
+                  tickets:
+                    - id: 15
+                      ticket_code: 550e8400-e29b-41d4-a716-446655440000
+                      status: paid
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Order tidak ditemukan atau bukan milik user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Order tidak ditemukan
+        '422':
+          description: Bukti bayar tidak valid, order sudah dibayar, atau order sudah kedaluwarsa
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                missingProof:
+                  value:
+                    message: Bukti pembayaran wajib diunggah
+                expired:
+                  value:
+                    message: Order sudah kedaluwarsa, silakan buat pesanan baru
+                    code: ORDER_EXPIRED
+
+  /api/v1/my-tickets:
+    get:
+      tags: [Tickets]
+      operationId: listMyTickets
+      summary: Daftar tiket milik user yang login
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Daftar tiket dengan nested event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyTicketsResponse'
+              example:
+                data:
+                  - id: 15
+                    ticket_code: 550e8400-e29b-41d4-a716-446655440000
+                    status: paid
+                    used_at: null
+                    event:
+                      id: 1
+                      title: Konser Musik Nusantara
+                      event_date: '2026-12-20 19:00:00'
+                      location: Gedung Serba Guna Banjarmasin
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/tickets/validate:
+    post:
+      tags: [Tickets]
+      operationId: validateTicket
+      summary: Validasi QR tiket (khusus officer)
+      description: |
+        Atomik: satu tiket hanya dapat berhasil dipindai sekali. Scan kedua
+        mengembalikan 422 beserta used_at.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ValidateTicketRequest'
+            example:
+              ticket_code: 550e8400-e29b-41d4-a716-446655440000
+      responses:
+        '200':
+          description: Tiket valid dan berhasil check-in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidateSuccess'
+              example:
+                valid: true
+                message: Tiket valid, silakan masuk
+                buyer_name: Customer Demo
+                event_title: Konser Musik Nusantara
+                checked_in_at: '2026-12-20 18:45:12'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Tiket sudah digunakan, tidak ditemukan, atau tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidateFailure'
+              examples:
+                used:
+                  value:
+                    valid: false
+                    message: Tiket sudah digunakan
+                    buyer_name: Customer Demo
+                    event_title: Konser Musik Nusantara
+                    used_at: '2026-12-20 18:45:12'
+                notFound:
+                  value:
+                    valid: false
+                    message: Tiket tidak ditemukan
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+
+  responses:
+    Unauthorized:
+      description: Token tidak ada, tidak valid, atau kedaluwarsa
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Token tidak valid
+    TooManyRequests:
+      description: Rate limit per IP tercapai
+      headers:
+        Retry-After:
+          description: Detik sampai permintaan boleh dicoba lagi
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Terlalu banyak permintaan, coba lagi nanti
+    Forbidden:
+      description: Role tidak berhak mengakses endpoint
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Anda tidak memiliki akses
+
+  schemas:
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+        code:
+          type: string
+          description: Kode error mesin untuk kondisi yang perlu ditangani klien, mis. ORDER_EXPIRED.
+    Message:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+    User:
+      type: object
+      required: [id, name, email, role]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum: [customer, officer, admin]
+    LoginResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+        user:
+          $ref: '#/components/schemas/User'
+    Event:
+      type: object
+      required: [id, title, event_date, location, price, quota, quota_remaining]
+      properties:
+        id:
+          type: integer
+          format: int64
+        title:
+          type: string
+        event_date:
+          type: string
+          example: '2026-12-20 19:00:00'
+        location:
+          type: string
+        price:
+          type: integer
+          format: int64
+        quota:
+          type: integer
+        quota_remaining:
+          type: integer
+    EventListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+    CreateOrderRequest:
+      type: object
+      required: [event_id, quantity]
+      properties:
+        event_id:
+          type: integer
+          format: int64
+        quantity:
+          type: integer
+          minimum: 1
+    CreateOrderResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [order_id, quantity, total_amount, status]
+          properties:
+            order_id:
+              type: integer
+              format: int64
+            quantity:
+              type: integer
+            total_amount:
+              type: integer
+              format: int64
+            status:
+              type: string
+              enum: [pending, paid, cancelled, expired]
+    TicketBrief:
+      type: object
+      required: [id, ticket_code, status]
+      properties:
+        id:
+          type: integer
+          format: int64
+        ticket_code:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [paid, used, cancelled]
+    PayOrderResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [order_id, status, tickets]
+          properties:
+            order_id:
+              type: integer
+              format: int64
+            status:
+              type: string
+            tickets:
+              type: array
+              items:
+                $ref: '#/components/schemas/TicketBrief'
+    MyTicketsResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, ticket_code, status, used_at, event]
+            properties:
+              id:
+                type: integer
+                format: int64
+              ticket_code:
+                type: string
+                format: uuid
+              status:
+                type: string
+                enum: [paid, used, cancelled]
+              used_at:
+                type: string
+                nullable: true
+                example: null
+              event:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                    format: int64
+                  title:
+                    type: string
+                  event_date:
+                    type: string
+                  location:
+                    type: string
+    ValidateTicketRequest:
+      type: object
+      required: [ticket_code]
+      properties:
+        ticket_code:
+          type: string
+          format: uuid
+    ValidateSuccess:
+      type: object
+      required: [valid, message, buyer_name, event_title, checked_in_at]
+      properties:
+        valid:
+          type: boolean
+          example: true
+        message:
+          type: string
+        buyer_name:
+          type: string
+        event_title:
+          type: string
+        checked_in_at:
+          type: string
+    ValidateFailure:
+      type: object
+      required: [valid, message]
+      properties:
+        valid:
+          type: boolean
+          example: false
+        message:
+          type: string
+        buyer_name:
+          type: string
+        event_title:
+          type: string
+        used_at:
+          type: string

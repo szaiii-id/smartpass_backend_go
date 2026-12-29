@@ -1,0 +1,7 @@
+.env
+uploads/proofs/*
+!uploads/proofs/.gitkeep
+*.log
+bin/
+smartpass_api
+smartpass_seed

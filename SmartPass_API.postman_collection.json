@@ -1,0 +1,423 @@
+{
+  "info": {
+    "name": "SmartPass API",
+    "description": "Koleksi uji kontrak SmartPass. Jalankan berurutan: login customer, list events, create order, pay, my tickets, login officer, validate, logout. Variabel token/order_id/ticket_code diisi otomatis oleh test script.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8000" },
+    { "key": "token", "value": "" },
+    { "key": "officer_token", "value": "" },
+    { "key": "event_id", "value": "7" },
+    { "key": "order_id", "value": "" },
+    { "key": "ticket_code", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "01 - Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": { "raw": "{{base_url}}/healthz", "host": ["{{base_url}}"], "path": ["healthz"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "pm.test('database up', () => pm.expect(pm.response.json().status).to.eql('ok'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Login Customer",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"customer@smartpass.id\",\n  \"password\": \"password123\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{base_url}}/api/v1/login", "host": ["{{base_url}}"], "path": ["api", "v1", "login"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test('token tersedia', () => pm.expect(json.token).to.be.a('string').and.not.empty);",
+              "pm.test('role customer', () => pm.expect(json.user.role).to.eql('customer'));",
+              "pm.collectionVariables.set('token', json.token);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Login Officer",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"officer@smartpass.id\",\n  \"password\": \"password123\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{base_url}}/api/v1/login", "host": ["{{base_url}}"], "path": ["api", "v1", "login"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test('role officer', () => pm.expect(json.user.role).to.eql('officer'));",
+              "pm.collectionVariables.set('officer_token', json.token);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Login Gagal",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"customer@smartpass.id\",\n  \"password\": \"salah\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{base_url}}/api/v1/login", "host": ["{{base_url}}"], "path": ["api", "v1", "login"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 401', () => pm.response.to.have.status(401));",
+              "pm.test('pesan sesuai', () => pm.expect(pm.response.json().message).to.eql('Email atau password salah'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - List Events",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/events",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "events"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test('8 event', () => pm.expect(json.data).to.have.lengthOf(8));",
+              "pm.test('format tanggal', () => pm.expect(json.data[0].event_date).to.match(/^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$/));",
+              "pm.collectionVariables.set('event_id', json.data.find(e => e.quota_remaining >= 2).id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Search Events",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/events?search=Kuliner",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "events"],
+          "query": [{ "key": "search", "value": "Kuliner" }]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "pm.test('hasil pencarian', () => pm.expect(pm.response.json().data).to.have.lengthOf(1));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 - Create Order",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_id\": {{event_id}},\n  \"quantity\": 2\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{base_url}}/api/v1/orders", "host": ["{{base_url}}"], "path": ["api", "v1", "orders"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 201', () => pm.response.to.have.status(201));",
+              "const json = pm.response.json();",
+              "pm.test('status pending', () => pm.expect(json.data.status).to.eql('pending'));",
+              "pm.test('total_amount = price * 2', () => pm.expect(json.data.total_amount).to.be.a('number'));",
+              "pm.collectionVariables.set('order_id', String(json.data.order_id));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 - Upload Bukti Bayar",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "payment_proof",
+              "type": "file",
+              "src": "scripts/sample-proof.png",
+              "description": "Pilih file gambar jika path relatif tidak terbaca oleh Postman."
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/orders/{{order_id}}/pay",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "orders", "{{order_id}}", "pay"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test('order paid', () => pm.expect(json.data.status).to.eql('paid'));",
+              "pm.test('tiket diterbitkan', () => pm.expect(json.data.tickets).to.have.lengthOf(2));",
+              "pm.test('uuid v4', () => pm.expect(json.data.tickets[0].ticket_code).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));",
+              "pm.collectionVariables.set('ticket_code', json.data.tickets[0].ticket_code);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "09 - My Tickets",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": { "raw": "{{base_url}}/api/v1/my-tickets", "host": ["{{base_url}}"], "path": ["api", "v1", "my-tickets"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "const ticket = json.data.find(t => t.ticket_code === pm.collectionVariables.get('ticket_code'));",
+              "pm.test('tiket baru ada', () => pm.expect(ticket).to.not.be.undefined);",
+              "pm.test('used_at null', () => pm.expect(ticket.used_at).to.be.null);",
+              "pm.test('nested event', () => pm.expect(ticket.event.title).to.be.a('string').and.not.empty);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "10 - Validate sebagai Customer (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ticket_code\": \"{{ticket_code}}\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/tickets/validate",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "tickets", "validate"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 403', () => pm.response.to.have.status(403));",
+              "pm.test('pesan akses', () => pm.expect(pm.response.json().message).to.eql('Anda tidak memiliki akses'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "11 - Validate sebagai Officer (200)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{officer_token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ticket_code\": \"{{ticket_code}}\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/tickets/validate",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "tickets", "validate"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test('valid', () => pm.expect(json.valid).to.be.true);",
+              "pm.test('checked_in_at format', () => pm.expect(json.checked_in_at).to.match(/^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$/));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "12 - Validate Ulang (422)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{officer_token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ticket_code\": \"{{ticket_code}}\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/tickets/validate",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "tickets", "validate"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 422', () => pm.response.to.have.status(422));",
+              "const json = pm.response.json();",
+              "pm.test('valid false', () => pm.expect(json.valid).to.be.false);",
+              "pm.test('pesan digunakan', () => pm.expect(json.message).to.eql('Tiket sudah digunakan'));",
+              "pm.test('used_at ada', () => pm.expect(json.used_at).to.match(/^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$/));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "13 - Events Tanpa Token (401)",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": { "raw": "{{base_url}}/api/v1/events", "host": ["{{base_url}}"], "path": ["api", "v1", "events"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 401', () => pm.response.to.have.status(401));",
+              "pm.test('pesan token', () => pm.expect(pm.response.json().message).to.eql('Token tidak valid'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "14 - Logout",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": { "raw": "{{base_url}}/api/v1/logout", "host": ["{{base_url}}"], "path": ["api", "v1", "logout"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "pm.test('pesan logout', () => pm.expect(pm.response.json().message).to.eql('Berhasil logout'));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
